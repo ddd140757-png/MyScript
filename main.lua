@@ -1,12 +1,11 @@
 --[[
-    FTAP Bomb Missile Launcher v8
+    FTAP Bomb Missile Launcher v8.1
     1. Клик по нику -> спавнятся N ракет перед тобой.
-    2. Персонаж незаметно берёт их все в руки за ~250 мс.
-    3. Если все взялись - сразу летят вместе, носом в игрока.
-    4. Если какие-то не взялись - ждём, пока ты возьмёшь их сам. Как только
-       берёшь ПОСЛЕДНЮЮ оставшуюся ракету, ВСЕ летят вместе.
-    5. Летят одновременно, но врезаются и взрываются по очереди, не разом.
-    Полёт - настоящая физика (BodyVelocity + BodyGyro), поэтому ракету видят все.
+    2. Авто-хват (кнопка): ВКЛ - скрипт сам забирает ракеты; ВЫКЛ - ты берёшь их сам.
+    3. Если все взяты - жми "Отправить", летят вместе, носом в игрока.
+    4. Летят одновременно, но врезаются и взрываются по очереди.
+    5. Если взял не все - "Отправить" отменится через 60 сек (или сразу по "СТОП").
+    Полёт - настоящая физика (BodyVelocity + BodyGyro), ракету видят все.
     RightShift - скрыть/показать окно. "Выгрузить" - полностью отключить.
 ]]
 
@@ -20,20 +19,23 @@ local lp = Players.LocalPlayer
 -- ===== НАСТРОЙКИ =====
 local CFG = {
     Enabled = true,
+    AutoGrab = false,      -- АВТО-ХВАТ (кнопка в окне): ВКЛ = скрипт сам берёт, ВЫКЛ = берёшь руками
     Count = 1,             -- сколько ракет за клик
     Speed = 120,           -- скорость полёта
-    RiseTime = 1,          -- секунд подъёма вверх перед полётом в игрока (меньше = быстрее начнёт наводиться)
-    SpawnCooldown = 1.1,   -- сек, подожди столько после ПОСЛЕДНЕГО спавна прежде чем пробовать взять (у игры своя задержка)
-    SpawnInterval = 0.85,  -- сек между спавном ракет одна за другой (~0.8-1 сек, как у игры)
-    GrabWindow = 0.25,     -- сек, за столько скрипт незаметно берёт в руки ВСЕ заспавненные ракеты
-    LaunchDelay = 1,       -- сек паузы после того как ВСЕ ракеты взяты, перед стартом полёта
-    LaunchStagger = 0.4,   -- сек между стартом полёта каждой следующей ракеты (летят по очереди)
-    ExplodeStagger = 0.15, -- доп. сек между взрывами, если несколько ракет долетели почти одновременно
-    ArmDistance = 8,       -- студы: на таком расстоянии от игрока включаем колизию ракете (чтобы сработал тач/взрыв)
-    HoldTime = 0.4,        -- сколько держать ракету рукой (если не взялась автоматически)
-    OrbitRadius = 7,       -- студы: радиус невидимого круга над головой, где кружат ракеты в ожидании
+    RiseTime = 1,          -- секунд подъёма вверх перед полётом в игрока
+    RiseHeight = 15,       -- студы: на какую высоту ракета поднимается, прежде чем повернуть
+    OrbitHeight = 4.5,     -- студы: высота круга над головой
+    SpawnCooldown = 0.6,   -- сек, подожди столько после ПОСЛЕДНЕГО спавна
+    SpawnInterval = 0.85,  -- сек между спавном ракет
+    GrabWindow = 0.25,     -- сек, за столько скрипт незаметно берёт ВСЕ ракеты (при авто-хвате)
+    LaunchDelay = 1,       -- сек паузы после того как ВСЕ ракеты взяты
+    LaunchStagger = 0.4,   -- сек между стартом полёта каждой следующей ракеты
+    ExplodeStagger = 0.15, -- доп. сек между взрывами
+    ArmDistance = 8,       -- студы: на таком расстоянии от игрока включаем колизию
+    HoldTime = 0.4,        -- сколько держать ракету рукой (fallback)
+    OrbitRadius = 7,       -- студы: радиус круга над головой
     ToyName = "BombMissile",
-    Nose = "Авто",         -- какой стороной ракета летит вперёд (кнопка в окне)
+    Nose = "Авто",         -- какой стороной ракета летит вперёд
     Debug = true,          -- печатать в консоль (F9) то, что игра шлёт сама
 }
 
@@ -52,7 +54,6 @@ local NOSE = {
     ["-X"] = CFrame.Angles(0, -math.pi / 2, 0),
 }
 
--- "Авто": нос = самая длинная ось детали
 local function noseCF(part)
     local n = CFG.Nose
     if n == "Авто" or n == "Авто-перевернуть" then
@@ -70,9 +71,7 @@ local function noseCF(part)
 end
 
 
--- ===== ДИАГНОСТИКА (один раз при загрузке) =====
--- Показывает настоящие названия ремоутов хвата/бомбы в консоли (F9).
--- Если авто-хват не работает, пришли мне скриншот этого списка - я подставлю точные вызовы.
+-- ===== ДИАГНОСТИКА =====
 do
     local function dump(folder)
         if not folder then return end
@@ -112,7 +111,6 @@ local function getToyFolder()
     return nil
 end
 
--- Главная деталь ракеты: самая большая видимая (а не невидимый хитбокс)
 local function mainPart(toy)
     if toy:IsA("BasePart") then return toy end
     local best, bestVol = nil, -1
@@ -126,12 +124,7 @@ local function mainPart(toy)
     return best or toy.PrimaryPart
 end
 
--- Пока ракета ждёт запуска, она кружится по невидимому кругу над головой игрока.
--- ВАЖНО: двигаем её через BodyPosition/BodyGyro (настоящая физика), а НЕ через
--- прямое присвоение .CFrame. Прямой CFrame - это локальный "телепорт", который
--- не проходит через сетевую симуляцию и поэтому виден ТОЛЬКО тебе. BodyPosition
--- на части, которой мы реально владеем (см. grab/SetNetworkOwner), физически
--- симулируется и реплицируется всем остальным.
+-- Орбита ракет вокруг игрока (видна если игра отдала ownership клиенту)
 local function startOrbit(rocket, idx, total, token)
     rocket.orbiting = true
     for _, p in ipairs(rocket.toy:GetDescendants()) do
@@ -161,7 +154,7 @@ local function startOrbit(rocket, idx, total, token)
             local myHRP = getHRP(lp)
             if myHRP and bp.Parent then
                 local angle = baseAngle + tick() * 2.2
-                local center = myHRP.Position + Vector3.new(0, 4.5, 0)
+                local center = myHRP.Position + Vector3.new(0, CFG.OrbitHeight, 0)
                 local bob = math.sin(tick() * 3 + baseAngle) * 0.35
                 local pos = center + Vector3.new(
                     math.cos(angle) * CFG.OrbitRadius,
@@ -178,25 +171,18 @@ local function startOrbit(rocket, idx, total, token)
     end)
 end
 
--- Немедленно останавливает орбиту и убирает её физические крепления,
--- чтобы они не спорили с BodyVelocity/BodyGyro полёта.
 local function stopOrbit(rocket)
     rocket.orbiting = false
     if rocket._orbitBP and rocket._orbitBP.Parent then rocket._orbitBP:Destroy() end
     if rocket._orbitBG and rocket._orbitBG.Parent then rocket._orbitBG:Destroy() end
 end
 
--- Отправка ремоута "от нас" (чтобы логгер не показывал наши вызовы)
 local function fire(ev, ...)
     STATE.ours = true
     pcall(ev.FireServer, ev, ...)
     STATE.ours = false
 end
 
--- Разанкорить ракету. Спавнится она скорее всего ЗААНКОРЕННОЙ (как обычно
--- делают с токсичными игрушками до того, как их возьмут в руки) - пока она
--- Anchored, BodyVelocity/BodyGyro на неё вообще не действуют, и любые наши
--- CFrame-сдвиги видны ТОЛЬКО нам, а не другим (поэтому "visual, не настоящие").
 local function unanchor(toy)
     for _, p in ipairs(toy:GetDescendants()) do
         if p:IsA("BasePart") then p.Anchored = false end
@@ -204,10 +190,6 @@ local function unanchor(toy)
     if toy:IsA("BasePart") then toy.Anchored = false end
 end
 
--- Мы владелец физики этой части? Используем настоящий API Roblox
--- (GetNetworkOwner), а не угадывание - угадывание раньше всегда отвечало
--- "да" по ошибке, из-за чего скрипт был уверен, что всё под контролем,
--- хотя на деле ракета просто зависала.
 local function ownerOf(part)
     local ok, owner = pcall(function() return part:GetNetworkOwner() end)
     if ok then return owner == lp end
@@ -215,12 +197,10 @@ local function ownerOf(part)
         local ok2, res = pcall(isnetworkowner, part)
         if ok2 then return res end
     end
-    return false -- не можем проверить - считаем, что НЕТ (безопаснее, чем врать "да")
+    return false
 end
 
--- Берём часть под реальный сетевой контроль через родной API Roblox.
--- Большинство executor'ов позволяют это клиенту, хотя по умолчанию Roblox
--- разрешает SetNetworkOwner только серверу - в этом и есть смысл экзекьютора.
+-- Авто-хват (используется только если CFG.AutoGrab == true)
 local function grab(part)
     if not part or not part.Parent then return end
     unanchor(part.Parent)
@@ -233,10 +213,19 @@ local function grab(part)
         end
     end
     if not ok then
-        -- запасной вариант - вдруг у игры есть свой ремоут для этого
         local ge = RS:FindFirstChild("GrabEvents")
         local ev = ge and ge:FindFirstChild("SetNetworkOwner")
         if ev then fire(ev, part, part.CFrame) end
+    end
+end
+
+local function autoGrabAll(rockets, token)
+    local n = #rockets
+    local step = (n > 0) and (CFG.GrabWindow / n) or 0
+    for _, r in ipairs(rockets) do
+        if STATE.token ~= token then return end
+        if r.part.Parent then grab(r.part) end
+        task.wait(step)
     end
 end
 
@@ -295,8 +284,6 @@ local function spawnToy(cf)
 end
 
 -- ===== ВЗРЫВ =====
--- Точные аргументы BombExplode неизвестны, поэтому пробуем несколько вариантов подряд.
--- Чтобы узнать настоящие: взорви обычную бомбу руками и посмотри в F9 (Debug = true).
 local function explode(toy, part, pos)
     local be = RS:FindFirstChild("BombEvents")
     local ev = be and be:FindFirstChild("BombExplode")
@@ -312,7 +299,7 @@ local function explode(toy, part, pos)
     fire(ev, pos)
 end
 
--- Логгер того, что шлёт САМА игра (когда ты берёшь/взрываешь бомбу руками)
+-- Логгер того, что шлёт САМА игра
 local LOGGED = {
     BombExplode = true, BombReplicator = true,
     CreateGrabLine = true, SetNetworkOwner = true, DestroyGrabLine = true,
@@ -335,7 +322,7 @@ if CFG.Debug and hookmetamethod and getnamecallmethod then
     end)
 end
 
--- ===== ХВАТ РУКАМИ (запасной вариант) =====
+-- ===== ХВАТ РУКАМИ (fallback) =====
 local function waitForGrab(part, token)
     local seenNotOwner = false
     local t0 = tick()
@@ -356,7 +343,6 @@ local function waitForGrab(part, token)
 end
 
 -- ===== ПОЛЁТ =====
--- Возвращает "noctrl", если ракета не слушается (физика не наша).
 local function flight(target, toy, part, token, skipCheck, launchState)
     local saved = {}
     for _, p in ipairs(toy:GetDescendants()) do
@@ -371,7 +357,6 @@ local function flight(target, toy, part, token, skipCheck, launchState)
     local dirNow = Vector3.yAxis
     local start = tick()
     local last = start
-    local lastGrab = 0
     local exploded = false
     local checked = false
     local armed = false
@@ -413,13 +398,8 @@ local function flight(target, toy, part, token, skipCheck, launchState)
         local dt = math.clamp(now - last, 0.001, 0.1)
         last = now
 
-        -- ВАЖНО: тут мы НЕ хватаем ракету повторно во время полёта -
-        -- именно повторный хват каждые 0.5 сек дёргал её вверх-вниз вместо полёта.
-        -- Хват делается один раз, заранее, в attemptGrabRelease().
-
         local el = now - start
 
-        -- проверка: ракета реально поднимается? (если нет - физика не наша, и она бы упала)
         if not skipCheck and not checked and el >= 0.6 then
             checked = true
             if (part.Position.Y - startPos.Y) < math.max(2, CFG.Speed * 0.1) then
@@ -430,8 +410,10 @@ local function flight(target, toy, part, token, skipCheck, launchState)
 
         local toTarget = hrp.Position - part.Position
 
-        -- цель близко - включаем колизию обратно, чтобы сработало касание/взрыв от самой игры
-        if not armed and el > CFG.RiseTime and toTarget.Magnitude <= CFG.ArmDistance then
+        local risen = part.Position.Y - startPos.Y
+        local pastRise = (el > CFG.RiseTime) or (risen >= CFG.RiseHeight)
+
+        if not armed and pastRise and toTarget.Magnitude <= CFG.ArmDistance then
             armed = true
             for _, p in ipairs(toy:GetDescendants()) do
                 if p:IsA("BasePart") then p.CanCollide = true end
@@ -439,17 +421,13 @@ local function flight(target, toy, part, token, skipCheck, launchState)
             if toy:IsA("BasePart") then toy.CanCollide = true end
         end
 
-        -- сначала вверх, потом прямо в центр игрока
-        local desired = (el < CFG.RiseTime) and Vector3.yAxis or toTarget.Unit
+        local desired = (not pastRise) and Vector3.yAxis or toTarget.Unit
         local mix = dirNow:Lerp(desired, 1 - math.exp(-16 * dt))
         dirNow = (mix.Magnitude > 0.01) and mix.Unit or desired
 
         local spd = CFG.Speed * math.clamp(0.3 + 0.7 * (el / (CFG.RiseTime + 0.6)), 0.3, 1)
 
-        -- долетели до центра игрока
-        if el > CFG.RiseTime and toTarget.Magnitude <= math.max(2.5, spd * dt * 1.2) then
-            -- если летим вместе с другими ракетами - ждём свою очередь, чтобы
-            -- врезались и взрывались по очереди, а не все разом в один момент
+        if pastRise and toTarget.Magnitude <= math.max(2.5, spd * dt * 1.2) then
             if launchState then
                 local mySlot = math.max(tick(), launchState.nextSlot)
                 launchState.nextSlot = mySlot + CFG.ExplodeStagger
@@ -479,7 +457,7 @@ local function flight(target, toy, part, token, skipCheck, launchState)
         end
 
         bv.Velocity = dirNow * spd
-        bg.CFrame = aim(dirNow) -- нос ракеты смотрит туда, куда она летит (в игрока)
+        bg.CFrame = aim(dirNow)
         RunService.Heartbeat:Wait()
     end
 
@@ -496,27 +474,13 @@ local function allOwned(rockets)
     return true
 end
 
--- Незаметно пытаемся взять РЕАЛЬНОЕ сетевое владение всеми ракетами
--- (через SetNetworkOwner). Владение НЕ отпускаем - оно должно остаться
--- у нас на весь полёт, иначе движение снова станет видно только нам.
-local function autoGrabAll(rockets, token)
-    local n = #rockets
-    local step = (n > 0) and (CFG.GrabWindow / n) or 0
-    for _, r in ipairs(rockets) do
-        if STATE.token ~= token then return end
-        if r.part.Parent then grab(r.part) end
-        task.wait(step)
-    end
-end
-
--- Ждём, пока ты сам возьмёшь оставшиеся ракеты. Как только взята последняя - выходим.
 local function waitAllGrabbedManually(rockets, token, timeout)
     local t0 = tick()
     local told = false
     while STATE.alive and STATE.token == token and tick() - t0 < timeout do
         if allOwned(rockets) then return true end
         if not told then
-            notify("Возьми оставшиеся ракеты в руки - полетят, когда возьмёшь последнюю")
+            notify("Возьми все ракеты в руки - полетят, когда возьмёшь последнюю")
             told = true
         end
         task.wait(0.05)
@@ -529,4 +493,95 @@ local function runRocket(target, toy, part, token, launchState)
     if res == "noctrl" and STATE.alive and STATE.token == token then
         notify("Одна ракета не взялась: возьми её в руки на секунду")
         if waitForGrab(part, token) then
-            flight(target, toy, part, 
+            flight(target, toy, part, token, true, launchState)
+        end
+    end
+end
+
+-- ===== СПАВН ПАРТИИ =====
+local function spawnBatch(target)
+    if not CFG.Enabled or not STATE.alive then return end
+    local myHRP = getHRP(lp)
+    if not myHRP then return end
+
+    local token = STATE.token
+    local n = CFG.Count
+
+    STATE.selectedTarget = target
+    notify("Цель: " .. target.Name .. ". Спавню " .. n .. " ракет(у)...")
+
+    for i = 1, n do
+        if STATE.token ~= token or not STATE.alive then return end
+        local pos = myHRP.Position + myHRP.CFrame.LookVector * 7 + Vector3.new(0, 2, 0)
+
+        local toy, part = spawnToy(CFrame.new(pos))
+        if toy and part then
+            local rocket = { toy = toy, part = part, spawnedAt = tick() }
+            table.insert(STATE.pending, rocket)
+            -- АВТО-ХВАТ: только если кнопка включена
+            if CFG.AutoGrab then grab(part) end
+            startOrbit(rocket, #STATE.pending, math.max(n, #STATE.pending), token)
+        else
+            notify("Ракета " .. i .. " не заспавнилась (проверь имя предмета)")
+        end
+        if i < n then task.wait(CFG.SpawnInterval) end
+    end
+    if CFG.AutoGrab then
+        notify(#STATE.pending .. " ракет(ы) готовы. Жми \"Отправить\".")
+    else
+        notify(#STATE.pending .. " ракет(ы) готовы. Возьми их в руки и жми \"Отправить\".")
+    end
+end
+
+-- ===== ОТПРАВКА =====
+local function sendPending()
+    if not CFG.Enabled or not STATE.alive then return end
+    local target = STATE.selectedTarget
+    if not target or not target.Parent then
+        notify("Сначала выбери игрока из списка")
+        return
+    end
+    local rockets = STATE.pending
+    STATE.pending = {}
+    if #rockets == 0 then
+        notify("Нет заспавненных ракет - сначала кликни по игроку")
+        return
+    end
+
+    local token = STATE.token
+
+    task.spawn(function()
+        local lastSpawn = rockets[#rockets].spawnedAt
+        local waitLeft = CFG.SpawnCooldown - (tick() - lastSpawn)
+        if waitLeft > 0 then task.wait(waitLeft) end
+        if STATE.token ~= token or not STATE.alive then
+            for _, r in ipairs(rockets) do stopOrbit(r) end
+            return
+        end
+
+        -- АВТО-ХВАТ: если кнопка включена - забираем ракеты сейчас
+        if CFG.AutoGrab then
+            autoGrabAll(rockets, token)
+            if STATE.token ~= token or not STATE.alive then
+                for _, r in ipairs(rockets) do stopOrbit(r) end
+                return
+            end
+        end
+
+        -- Если всё ещё не все взяты - ждём ручного хвата
+        if not allOwned(rockets) then
+            waitAllGrabbedManually(rockets, token, 60)
+        end
+        if STATE.token ~= token or not STATE.alive then
+            for _, r in ipairs(rockets) do stopOrbit(r) end
+            return
+        end
+        if not allOwned(rockets) then
+            notify("Не все ракеты взяты - отмена")
+            for _, r in ipairs(rockets) do stopOrbit(r) end
+            return
+        end
+
+        task.wait(CFG.LaunchDelay)
+        if STATE.token ~= token or not STATE.alive then
+  
